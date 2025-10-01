@@ -1,0 +1,28 @@
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: gitops-service-cluster
+  ownerReferences:
+    - apiVersion: pipelines.openshift.io/v1alpha1
+      kind: GitopsService
+      name: cluster
+      uid: "{{ gitops_service_uid }}"
+      controller: true
+      blockOwnerDeletion: true
+rules:
+  - verbs:
+      - get
+      - list
+      - watch
+    apiGroups:
+      - argoproj.io
+    resources:
+      - applications
+  - verbs:
+      - get
+      - list
+      - watch
+    apiGroups:
+      - ''
+    resources:
+      - secrets

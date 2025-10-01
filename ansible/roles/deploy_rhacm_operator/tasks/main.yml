@@ -1,0 +1,305 @@
+---
+# tasks file for deploy_rhacm_operator
+
+- name: Clear out facts
+  ansible.builtin.set_fact:
+    operator_csv_version: ""
+    operator_csv_version_index: ""
+    operator_api_definition: ""
+    operator_api_version: ""
+
+- name: Get Cluster Version
+  kubernetes.core.k8s_info:
+    api_version: config.openshift.io/v1
+    kind: ClusterVersion
+    name: version
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: r_ocp_version
+
+- name: Set cluster version
+  ansible.builtin.set_fact:
+    ocp_version: "{{ r_ocp_version.resources[0].status.desired.version | split('-') | first }}"
+
+- name: Query the advanced-cluster-management PackageManifest for the latest version of the Red Hat Advanced Cluster Management Operator
+  kubernetes.core.k8s_info:
+    api_version: packages.operators.coreos.com/v1
+    kind: PackageManifest
+    name: advanced-cluster-management
+    namespace: openshift-marketplace
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: r_pm
+
+- name: Set the latest release channels
+  ansible.builtin.set_fact:
+    operator_release_channels: "{{ operator_release_channels | default([]) + [chan_item.name] }}"
+  loop: "{{ r_pm.resources[0].status.channels }}"
+  loop_control:
+    loop_var: chan_item
+    index_var: chan_idx
+    label: "{{ chan_item.name }}"
+
+- name: Set the latest CSV version
+  ansible.builtin.set_fact:
+    operator_channel: "{{ operator_release_channels | sort | last }}"
+    operator_csv_version: "{{ chan_item.currentCSV }}"
+    operator_csv_version_index: "{{ chan_idx }}"
+  loop: "{{ r_pm.resources[0].status.channels }}"
+  loop_control:
+    loop_var: chan_item
+    index_var: chan_idx
+    label: "{{ chan_item.name }}"
+  when: chan_item.name == operator_release_channels|sort|last
+
+- name: Set additional operator specific facts
+  ansible.builtin.set_fact:
+    operator_api_definition: "{{ r_pm.resources[0].status.channels[operator_csv_version_index].currentCSVDesc.customresourcedefinitions.owned | json_query(\"[?(@.kind=='MultiClusterHub')].name\") | first }}"
+    operator_api_version: "{{ r_pm.resources[0].status.channels[operator_csv_version_index].currentCSVDesc.customresourcedefinitions.owned | json_query(\"[?(@.kind=='MultiClusterHub')].version\") | first }}"
+
+- name: Debug
+  ansible.builtin.debug:
+    msg:
+      - "OpenShift Version: {{ ocp_version }}"
+      - "Operator Release version: {{ operator_release_channels | sort | last }}"
+      - "Operator CSV version: {{ operator_csv_version }}"
+      - "Operator API Definition: {{ operator_api_definition }}"
+      - "Operator API Version: {{ operator_api_version }}"
+
+# ===============================================================================================
+# Namespaces
+# ===============================================================================================
+
+- name: Create namespaces
+  kubernetes.core.k8s:
+    state: present
+    kind: Namespace
+    api_version: v1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    definition:
+      metadata:
+        name: "{{ ns_item }}"
+        #labels:
+          #openshift.io/cluster-monitoring: 'true'
+      spec: {}
+  loop:
+    - "{{ acm_operator_namespace }}"
+    - open-cluster-management-observability
+    - multicluster-engine
+    - hive
+    - assisted-installer
+    - policies
+  loop_control:
+    loop_var: ns_item
+
+- name: Add infrastructure annotations to the namespaces if needed
+  when: deploy_to_infra_nodes | bool
+  kubernetes.core.k8s:
+    state: present
+    kind: Namespace
+    api_version: v1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    definition:
+      metadata:
+        name: "{{ ns_item }}"
+        annotations:
+          scheduler.alpha.kubernetes.io/defaultTolerations: '[{"operator": "Exists", "effect": "NoSchedule", "key": "node-role.kubernetes.io/infra"},{"operator": "Exists", "effect": "NoExecute", "key": "node-role.kubernetes.io/infra"}]'
+  loop:
+    - open-cluster-management-agent
+    - open-cluster-management-agent-addon
+  loop_control:
+    loop_var: ns_item
+
+# ===============================================================================================
+# Add the Pull Secret Secrets
+# ===============================================================================================
+
+- name: Query the OCP pull-secret
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: openshift-config
+    name: pull-secret
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: r_pull_secret
+
+- name: Create a Secret in the RHACM namespaces
+  kubernetes.core.k8s:
+    state: present
+    api_version: v1
+    kind: Secret
+    namespace: "{{ ns_item }}"
+    name: cluster-pull-secret
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    definition:
+      type: kubernetes.io/dockerconfigjson
+      data:
+        .dockerconfigjson: "{{ r_pull_secret.resources[0].data['.dockerconfigjson'] }}"
+  loop:
+    - hive
+    - multicluster-engine
+    - "{{ acm_operator_namespace }}"
+    - open-cluster-management-observability
+  loop_control:
+    loop_var: ns_item
+
+- name: Setup Hive RBAC
+  kubernetes.core.k8s:
+    state: present
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', template_item) | from_yaml }}"
+  loop:
+    - "templates/rbac_hive.yaml.j2"
+  loop_control:
+    loop_var: template_item
+
+- name: Query the namespace for OperatorGroups
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1
+    kind: OperatorGroup
+    namespace: "{{ acm_operator_namespace }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: r_og_list
+
+- name: Create Operator OperatorGroup
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    definition: "{{ lookup('template', 'templates/operatorgroup.yaml.j2') | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+  when: r_og_list.resources | length == 0
+
+- name: Create Operator subscription
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/subscription.yaml.j2') | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+
+- name: Wait for the Operator to become available - before v4.9.0
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1beta1
+    kind: CustomResourceDefinition
+    name: "{{ operator_api_definition }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: crd_check
+  retries: 200
+  delay: 10
+  until: crd_check.resources | list | length == 1
+  when: ocp_version is version('4.9.0', operator='lt', strict=True)
+
+- name: Wait for the Operator to come online - v4.9.0+
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    name: "{{ operator_api_definition }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: crd_check
+  retries: 200
+  delay: 10
+  until: crd_check.resources | list | length == 1
+  when: ocp_version is version('4.9.0', operator='ge', strict=True)
+
+- name: Query the namespace for MulticlusterHub
+  kubernetes.core.k8s_info:
+    api_version: operator.open-cluster-management.io/v1
+    kind: MultiClusterHub
+    namespace: "{{ acm_operator_namespace }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: r_mch_list
+
+- name: Create MultiClusterHub
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/multiclusterhub.yaml.j2') | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 20
+  when: r_mch_list.resources | length == 0
+
+- name: Pause to complete creation of MultiClusterHub
+  ansible.builtin.pause:
+    minutes: 15
+
+- name: Create ManagedClusterSet
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/managedclusterset.yaml.j2', template_vars=dict(managed_clusterset_name='{{ item.value.managed_clusterset_name }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ managed_clusterset | dict2items }}"
+
+- name: Import Managed Clusters
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    definition: "{{ lookup('template', 'templates/managedclusters.yaml.j2', template_vars=dict(managed_cluster_name='{{ item.value.name }}',managed_cluster_namespace='{{ item.value.namespace }}',managed_cluster_api_token='{{ item.value.api_token }}',managed_cluster_api_server='{{ item.value.api_server }}',environment='{{ item.value.environment }}',managed_clusterset_name='{{ item.value.clusterset_name }}')) | from_yaml_all }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  until: k8s_run.changed == True
+  delay: 10
+  retries: 8
+  loop: "{{ managedclusters | dict2items }}"
+
+#- name: Pause to complete cluster import
+# ansible.builtin.pause:
+#   seconds: 30
+    
+...

@@ -1,0 +1,11 @@
+---
+collections:
+- name: kubernetes.core
+  version: 2.4.0
+  #src: https://galaxy.ansible.com/kubernetes/core
+  src: https://console.redhat.com/ansible/automation-hub/kubernetes/core
+- name: cloud.common
+  version: 2.1.4
+  #src: https://galaxy.ansible.com/cloud/common
+  src: https://console.redhat.com/ansible/automation-hub/cloud/common
+...

@@ -1,0 +1,10 @@
+kind: Project
+apiVersion: appproject.argoproj.io/v1alpha
+metadata:
+  name: default
+  labels:
+    kubernetes.io/metadata.name: default
+    name: default
+spec:
+  finalizers:
+    - kubernetes

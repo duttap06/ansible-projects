@@ -1,0 +1,130 @@
+---
+acm_openshift_namespace:
+  open-cluster-management
+openshift_api_server: &local_api_server
+  https://MS_PRIME_CLUSTER
+openshift_api_token: &local_api_token
+  MS_PRIME_TOKEN
+
+managed_clusterset:    
+  managed_clusterset1: &ms1
+    managed_clusterset_name: &mcn1
+      ms-demo
+    clusterset_name: &cs1
+      ms-demo
+    role: admin
+
+managedclusters:
+  managedcluster1:
+    name: &manc1 local-cluster
+    namespace: local-cluster
+    api_token: *local_api_token
+    api_server: *local_api_server
+    environment: dev
+    clusterset_name: *cs1
+  managedcluster2:
+    name: &manc2 ms-primary
+    namespace: ms-primary
+    api_token: sha256~vOiU32SwxOJrKup55DeRNqA3FiYGwbvzW5Dba5uYopE
+    api_server: https://api.behnam-osd-test.45qd.p2.openshiftapps.com:6443
+    environment: prod
+    clusterset_name: *cs1
+
+argocd_default_apps:
+  app1:
+    repo_path: &app_repo_path
+      cluster/console
+    repo_url: &app_repo_url
+      https://github.com/siamaksade/openshift-gitops-getting-started
+    repo_revision: &app_repo_revision
+      1.1
+
+argocd_manged_apps:
+  app1:
+    application_repo_url: &app_repo_url1
+      https://github.com/RachnaDodia/openshift-cluster-config.git
+    application_revision: &app_repo_revision1
+      master
+    application_path: &app_repo_path1
+      apps/simple
+    destination_namespace: &dest_ns
+      ms-demo
+
+managed_cluster:    
+  managed_cluster1: &mc1
+    managed_cluster_name: *manc1
+    clusterset_name: *cs1
+    role: admin
+  managed_cluster2: &mc2
+    managed_cluster_name: *manc2
+    clusterset_name: *cs1
+    role: admin
+
+cluster_role:
+  cluster_role1:
+    *ms1
+
+  cluster_role2:
+    <<: *ms1
+    role: bind
+
+  cluster_role3:
+    <<: *ms1
+    role: view
+
+cluster_role_binding:
+  cluster_role_binding1:
+    <<: *mc1
+    role: view
+
+  cluster_role_binding2:
+    *mc1
+
+  cluster_role_binding3:
+    <<: *mc2
+    role: view
+
+  cluster_role_binding4:
+    *mc2
+
+managed_clusterset_binding:
+  managedclustersetbinding:
+    managed_clusterset_binding_name: 
+      ms-demo
+    managed_clusterset_name: 
+      *mcn1
+
+
+gitops_placements:
+  placement1:
+    placement_name: &pn1
+      ms-demo-gitops-placement
+    clusterset_name: 
+      *cs1
+    match_key: env
+
+gitops_cluster:    
+  gitopscluster:
+    gitops_cluster_name: &gcn
+      ms-demo-gitops-cluster
+    placement_name: 
+      *pn1
+
+gitops_policies:
+  policy1:
+    policy_name: gitops-operator
+    gitops_subscription: openshift-gitops-operator
+    application_repo_path: *app_repo_path
+    application_repo_url: *app_repo_url
+    application_revision: *app_repo_revision
+    gitops_cluster_name: *gcn
+
+gitops_applicationset:
+  applicationset1:
+    applicationset_name: sample-spring-boot
+    placement_name: 
+      *pn1
+    application_repo_url: *app_repo_url1
+    application_revision: *app_repo_revision1
+    application_path: *app_repo_path1
+    destination_namespace: *dest_ns

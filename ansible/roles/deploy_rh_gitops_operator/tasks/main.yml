@@ -1,0 +1,466 @@
+---
+# tasks file for deploy_rh_gitops_operator
+
+- name: Clear out facts
+  ansible.builtin.set_fact:
+    operator_csv_version: ""
+    operator_csv_version_index: ""
+    operator_api_definition: ""
+    operator_api_version: ""
+    num_loops: 2
+
+- name: Get Cluster Version
+  kubernetes.core.k8s_info:
+    api_version: config.openshift.io/v1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: ClusterVersion
+    name: version
+  register: r_ocp_version
+
+- name: Set cluster version
+  ansible.builtin.set_fact:
+    ocp_version: "{{ r_ocp_version.resources[0].status.desired.version | split('-') | first }}"
+
+- name: Query the openshift-gitops-operator PackageManifest for the latest version of the Red Hat OpenShift GitOps Operator
+  kubernetes.core.k8s_info:
+    api_version: packages.operators.coreos.com/v1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: PackageManifest
+    name: openshift-gitops-operator
+    namespace: openshift-marketplace
+  register: r_pm
+
+- name: Set the latest CSV version
+  ansible.builtin.set_fact:
+    operator_csv_version: "{{ chan_item.currentCSV }}"
+    operator_csv_version_index: "{{ chan_idx }}"
+  loop: "{{ r_pm.resources[0].status.channels }}"
+  loop_control:
+    loop_var: chan_item
+    index_var: chan_idx
+    label: "{{ chan_item.name }}"
+  when: chan_item.name == argo_operator_channel
+
+- name: Fail if the Current Operator CSV was not found
+  ansible.builtin.fail:
+    msg: "Operator CSV for RH GitOps not found for channel {{ argo_operator_channel }}"
+  when: operator_csv_version is undefined
+
+- name: Set additional operator specific facts
+  ansible.builtin.set_fact:
+    operator_api_definition: "{{ r_pm.resources[0].status.channels[operator_csv_version_index].currentCSVDesc.customresourcedefinitions.owned | json_query(\"[?(@.kind=='ArgoCD')].name\") | first }}"      
+    operator_api_version: "{{ r_pm.resources[0].status.channels[operator_csv_version_index].currentCSVDesc.customresourcedefinitions.owned | json_query(\"[?(@.kind=='ArgoCD')].version\") | first }}"      
+- name: Debug
+  ansible.builtin.debug:
+    msg:
+      - "OpenShift Version: {{ ocp_version }}"
+      - "Operator CSV version: {{ operator_csv_version }}"
+      - "Operator API Definition: {{ operator_api_definition }}"
+      - "Operator API Version: {{ operator_api_version }}"
+
+- name: Get Operator Subscription
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1alpha1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: Subscription
+    name: openshift-gitops-operator
+    namespace: openshift-operators    
+  register: r_op_sub
+        
+- name: Get ArgoCD Instance
+  kubernetes.core.k8s_info:
+    api_version: argoproj.io/v1alpha1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: ArgoCD
+    name: openshift-gitops
+    namespace: "{{ argo_operator_namespace }}"
+  register: r_argo_inst
+
+- name: Delete ArgoCD instance if present
+  kubernetes.core.k8s:
+    state: absent
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    api_version: argoproj.io/v1alpha1
+    kind: ArgoCD
+    name: openshift-gitops
+    namespace: "{{ argo_operator_namespace }}"
+  when: r_argo_inst.resources | length != 0
+  
+- name: Get GitOps Service
+  kubernetes.core.k8s_info:
+    api_version: pipelines.openshift.io/v1alpha1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: GitopsService
+    name: cluster
+  register: r_gitops_svc
+
+- name: Delete GitOps Service if present
+  kubernetes.core.k8s:
+    state: absent
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    api_version: pipelines.openshift.io/v1alpha1
+    kind: GitopsService
+    name: cluster
+  when: r_gitops_svc.resources | length != 0
+
+- name: Get GitOps Cluster
+  kubernetes.core.k8s_info:
+    api_version: apps.open-cluster-management.io/v1beta1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: GitOpsCluster
+    name: "{{ item.value.gitops_cluster_name }}"
+    namespace: openshift-gitops
+  register: r_gitops_cls
+  loop: "{{ gitops_cluster | dict2items }}"
+
+- name: Delete GitOps Cluster if present
+  kubernetes.core.k8s:
+    state: absent
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    api_version: apps.open-cluster-management.io/v1beta1
+    kind: GitOpsCluster
+    name: "{{ item.value.gitops_cluster_name }}"
+    namespace: openshift-gitops
+  loop: "{{ gitops_cluster | dict2items }}"
+  when: r_gitops_cls.results | length != 0
+
+- name: Get Placement
+  kubernetes.core.k8s_info:
+    api_version: cluster.open-cluster-management.io/v1beta1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: Placement
+    name: "{{ item.value.placement_name }}"
+    namespace: openshift-gitops
+  register: r_placement
+  loop: "{{ gitops_placements | dict2items }}"
+
+- name: Delete Placement if present
+  kubernetes.core.k8s:
+    state: absent
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    api_version: cluster.open-cluster-management.io/v1beta1
+    kind: Placement
+    name: "{{ item.value.placement_name }}"
+    namespace: openshift-gitops
+  loop: "{{ gitops_placements | dict2items }}"
+  when: r_placement.results | length != 0
+  
+- name: Get ApplicationSet
+  kubernetes.core.k8s_info:
+    api_version: argoproj.io/v1alpha1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: ApplicationSet
+    name: "{{ item.value.applicationset_name }}"
+    namespace: openshift-gitops
+  register: r_gitops_as
+  loop: "{{ gitops_applicationset | dict2items }}"
+
+- name: Delete ApplicationSet if present
+  kubernetes.core.k8s:
+    state: absent
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    api_version: argoproj.io/v1alpha1
+    kind: ApplicationSet
+    name: "{{ item.value.applicationset_name }}"
+    namespace: openshift-gitops
+  loop: "{{ gitops_applicationset | dict2items }}"
+  when: r_gitops_as.results | length != 0
+  
+- name: Get ManagedClusterSetBinding
+  kubernetes.core.k8s_info:
+    api_version: cluster.open-cluster-management.io/v1beta1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: ManagedClusterSetBinding
+    name: "{{ item.value.managed_clusterset_binding_name }}"
+    namespace: openshift-gitops
+  register: r_gitops_mcsb
+  loop: "{{ managed_clusterset_binding | dict2items }}"
+
+- name: Delete ManagedClusterSetBinding if present
+  kubernetes.core.k8s:
+    state: absent
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    api_version: cluster.open-cluster-management.io/v1beta1
+    kind: ManagedClusterSetBinding
+    name: "{{ item.value.managed_clusterset_binding_name }}"
+    namespace: openshift-gitops
+  loop: "{{ managed_clusterset_binding | dict2items }}"
+  when: r_gitops_mcsb.results | length != 0
+
+- name: Create namespace for {{ argo_operator_namespace }}
+  kubernetes.core.k8s:
+    state: present
+    kind: Namespace
+    api_version: v1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    definition:
+      metadata:
+        name: "{{ argo_operator_namespace }}"
+        labels:
+          openshift.io/cluster-monitoring: 'true'
+      spec: {}
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+
+- name: Query the namespace for OperatorGroups
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1
+    kind: OperatorGroup
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    namespace: "{{ argo_operator_namespace }}"
+  register: r_og_list
+
+#- name: Delete OperatorGroups if present
+# kubernetes.core.k8s:
+#   state: absent
+#   host: "{{ openshift_api_server }}"
+#   api_key: "{{ openshift_api_token }}"
+#   validate_certs: false
+#   merge_type:
+#     - strategic-merge
+#     - merge
+#   api_version: operators.coreos.com/v1
+#   kind: OperatorGroup
+#   name: "{{ argo_operator_namespace }}"
+#   namespace: "{{ argo_operator_namespace }}"
+# when: r_og_list.resources | length != 0
+  
+ 
+- name: Create OperatorGroup if it does not exist
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    definition: "{{ lookup('template', 'templates/operatorgroup.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+  when: r_og_list.resources | length == 0
+
+- name: Wait for the Operator to become available - before v4.9.0
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1beta1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: CustomResourceDefinition
+    name: "{{ operator_api_definition }}"
+  register: crd_check
+  retries: 200
+  delay: 10
+  until: crd_check.resources | list | length == 1
+  when: ocp_version is version('4.9.0', operator='lt', strict=True)
+
+- name: Wait for the Operator to come online - v4.9.0+
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: CustomResourceDefinition
+    name: "{{ operator_api_definition }}"
+  register: crd_check
+  retries: 200
+  delay: 10
+  until: crd_check.resources | list | length == 1
+  when: ocp_version is version('4.9.0', operator='ge', strict=True)
+
+- name: Create Operator Subscription
+  kubernetes.core.k8s:
+    state: present
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/subscription.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+
+- include_tasks: loop_tasks.yml
+  loop: "{{ range(0, num_loops, 1)|list }}"
+  loop_control:
+    loop_var: block_item
+    index_var: block_idx
+        
+- name: Create GitOpsService
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/gitops-service.yaml.j2' ) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  until: k8s_run.changed == True
+  delay: 10
+  retries: 8
+
+- name: Get GitOpsService UID
+  kubernetes.core.k8s_info:
+    api_version: pipelines.openshift.io/v1alpha1
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    kind: GitopsService
+    name: cluster
+  register: r_gos_uid
+  
+- name: Create ClusterRole
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/clusterrole.yaml.j2', template_vars=dict(managed_clusterset_name='{{ item.value.managed_clusterset_name }}',clusterset_name='{{ item.value.clusterset_name }}',role='{{ item.value.role }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ cluster_role | dict2items }}"
+
+- name: Create ClusterRoleBinding
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/clusterrolebinding.yaml.j2', template_vars=dict(managed_cluster_name='{{ item.value.managed_cluster_name }}',clusterset_name='{{ item.value.clusterset_name }}',role='{{ item.value.role }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ cluster_role_binding | dict2items }}"
+
+- name: Create GitOps ClusterRole
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/gitops-service-clusterrole.yaml.j2', template_vars=dict(gitops_service_uid='{{ r_gos_uid.resources[0].metadata.uid }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+
+- name: Create GitOps ClusterRoleBinding
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/gitops-service-clusterrolebinding.yaml.j2', template_vars=dict(gitops_service_uid='{{ r_gos_uid.resources[0].metadata.uid }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+
+- name: Create GitOpsCluster
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/gitopscluster.yaml.j2',template_vars=dict(placement_name='{{ item.value.placement_name }}',gitops_cluster_name='{{ item.value.gitops_cluster_name }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  until: k8s_run.changed == True
+  delay: 10
+  retries: 8
+  loop: "{{ gitops_cluster | dict2items }}"
+
+- name: Deploy RH GitOps (ArgoCD) Instance
+  kubernetes.core.k8s:
+    state: present
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/instance.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run.changed == True
+  delay: 10
+  retries: 8
+
+- name: Create ApplicationSet
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/applicationset.yaml.j2', template_vars=dict(applicationset_name='{{ item.value.applicationset_name }}',placement_name='{{ item.value.placement_name }}',application_repo_url='{{ item.value.application_repo_url }}',application_revision='{{ item.value.application_revision }}',application_path='{{ item.value.application_path }}',destination_namespace='{{ item.value.destination_namespace }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ gitops_applicationset | dict2items }}"

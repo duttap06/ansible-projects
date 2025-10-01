@@ -1,0 +1,54 @@
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: 'open-cluster-management:managedclusterset:{{ role }}:{{ managed_clusterset_name }}'
+  labels:
+    cluster.open-cluster-management.io/clusterset: "{{ clusterset_name }}"
+    cluster.open-cluster-management.io/role: {{ role }}
+rules:
+  - verbs:
+      - get
+      - update
+    apiGroups:
+      - cluster.open-cluster-management.io
+    resources:
+      - managedclustersets
+    resourceNames:
+      - "{{ managed_clusterset_name }}"
+  - verbs:
+      - create
+    apiGroups:
+      - cluster.open-cluster-management.io
+    resources:
+      - managedclustersets/join
+    resourceNames:
+      - "{{ managed_clusterset_name }}"
+  - verbs:
+      - create
+    apiGroups:
+      - cluster.open-cluster-management.io
+    resources:
+      - managedclustersets/bind
+    resourceNames:
+      - "{{ managed_clusterset_name }}"
+  - verbs:
+      - create
+    apiGroups:
+      - cluster.open-cluster-management.io
+    resources:
+      - managedclusters
+  - verbs:
+      - update
+    apiGroups:
+      - register.open-cluster-management.io
+    resources:
+      - managedclusters/accept
+  - verbs:
+      - get
+      - list
+      - watch
+    apiGroups:
+      - clusterview.open-cluster-management.io
+    resources:
+      - managedclustersets
+

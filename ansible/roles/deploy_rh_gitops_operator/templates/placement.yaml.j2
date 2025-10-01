@@ -1,0 +1,19 @@
+apiVersion: cluster.open-cluster-management.io/v1beta1
+kind: Placement
+metadata:
+  name: "{{ placement_name }}"
+  namespace: openshift-gitops
+spec:
+  clusterSets:
+    - "{{ clusterset_name }}"
+  predicates:
+    - requiredClusterSelector:
+        labelSelector:
+          matchExpressions:
+            - key: "{{ match_key }}"
+              operator: In
+              values:
+                - dev
+                - uat
+                - prod
+                - pre-prod

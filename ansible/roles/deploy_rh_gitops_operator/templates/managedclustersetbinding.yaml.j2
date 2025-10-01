@@ -1,0 +1,7 @@
+apiVersion: cluster.open-cluster-management.io/v1beta1
+kind: ManagedClusterSetBinding
+metadata:
+  name: "{{ managed_clusterset_binding_name }}"
+  namespace: openshift-gitops
+spec:
+  clusterSet: "{{ managed_clusterset_name }}"

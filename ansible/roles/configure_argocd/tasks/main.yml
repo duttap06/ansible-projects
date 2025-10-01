@@ -1,0 +1,104 @@
+---
+# tasks file for configure_argocd
+
+###############################################################################################
+## Gitea
+###############################################################################################
+
+- name: Use Internal Gitea
+  when: git_repo_url is not defined or git_repo_url == ""
+  block:
+
+    - name: Use Internal Gitea - Get the Gitea Service
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Service
+        namespace: gitea
+        name: gitea
+      register: gitea_service
+
+    - name: Use Internal Gitea - Get the Gitea Route
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Route
+        namespace: gitea
+        name: gitea
+      register: gitea_route
+
+    - name: Use Internal Gitea - Set the Git Repo fact to the Route
+      ansible.builtin.set_fact:
+        git_repo_url: "https://{{ gitea_route.resources[0].status.ingress[0].host }}/user-1/openshift-ztp.git"
+      when: gitea_route.resources | length > 0 and not use_services_not_routes | bool
+
+    - name: Use Internal Gitea - Set the Git Repo fact to the Service
+      ansible.builtin.set_fact:
+        git_repo_url: "http://gitea.gitea.svc.cluster.local:3000/user-1/openshift-ztp.git"
+      when: gitea_service.resources | length > 0 and use_services_not_routes | bool
+
+###############################################################################################
+## ArgoCD
+###############################################################################################
+
+- name: Give ArgoCD cluster-admin
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/rolebinding.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+
+- name: Create ArgoCD AppProject for Cluster Sync
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/appproject.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+
+- name: Create ArgoCD AppProject for Cluster Application Sync
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/cluster-appproject.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+
+- name: Create ArgoCD Git Credentials Secret for Cluster Application Sync
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/repo-secret.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+
+- name: Create ArgoCD Application for Cluster Application Sync
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/cluster-applications.yaml.j2') | from_yaml }}"
+  register: k8s_run
+  until: k8s_run is not failed
+  delay: 10
+  retries: 3
+  vars:
+    application_name: ztp-cluster-applications
+    project_name: "{{ argocd_appproject_name }}"
+    git_repo_path: ztp-cluster-applications

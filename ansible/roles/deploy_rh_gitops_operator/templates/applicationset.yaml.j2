@@ -1,0 +1,35 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: "{{ applicationset_name }}"
+  namespace: openshift-gitops
+spec:
+  generators:
+    - clusterDecisionResource:
+        configMapRef: acm-placement
+        labelSelector:
+          matchLabels:
+            cluster.open-cluster-management.io/placement: "{{ placement_name }}"
+        requeueAfterSeconds: 180
+  template:
+    metadata:
+      labels:
+        velero.io/exclude-from-backup: "true"
+      name: "{{ applicationset_name }}{% raw -%}-{{name}}{% endraw %}"
+    spec:
+      project: default
+      source:
+        repoURL: "{{ application_repo_url }}"
+        targetRevision: "{{ application_revision }}"
+        path: "{{ application_path }}"
+      destination:
+        namespace: "{{ destination_namespace }}"
+        server: '{% raw -%}{{server}}{% endraw %}'
+      syncPolicy:
+        automated:
+          selfHeal: true
+          prune: true
+        syncOptions:
+          - CreateNamespace=true
+          - PruneLast=true
+

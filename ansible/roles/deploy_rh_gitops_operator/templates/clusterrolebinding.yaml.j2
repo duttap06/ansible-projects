@@ -1,0 +1,16 @@
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: 'open-cluster-management:managedclusterset:{{ role }}:managedcluster:{{ managed_cluster_name }}'
+  labels:
+    cluster.open-cluster-management.io/clusterset: {{ clusterset_name }}
+    cluster.open-cluster-management.io/role: {{ role }}
+subjects:
+  - kind: User
+    apiGroup: rbac.authorization.k8s.io
+    name: admin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: 'open-cluster-management:{{ role }}:{{ managed_cluster_name }}'
+

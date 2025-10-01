@@ -1,0 +1,49 @@
+
+- name: Create GitOps ArgoCD Apps
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('template', 'templates/gitops-argocd-app.yaml.j2', template_vars=dict(repo_url='{{ item.value.repo_url }}',repo_path='{{ item.value.repo_path }}',repo_revision='{{ item.value.repo_revision }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ argocd_default_apps | dict2items }}"
+
+- name: Create GitOps Policies
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/policies.yaml.j2', template_vars=dict(policy_name='{{ item.value.policy_name }}',gitops_subscription='{{ item.value.gitops_subscription }}',application_repo_path='{{ item.value.application_repo_path }}',application_repo_url='{{ item.value.application_repo_url }}',application_revision='{{ item.value.application_revision }}',gitops_cluster_name='{{ item.value.gitops_cluster_name }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ gitops_policies | dict2items }}"
+
+- name: Create ManagedClusterSetBinding
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/managedclustersetbinding.yaml.j2',template_vars=dict(managed_clusterset_binding_name='{{ item.value.managed_clusterset_binding_name }}',managed_clusterset_name='{{ item.value.managed_clusterset_name }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ managed_clusterset_binding | dict2items }}"
+
+- name: Create Placement
+  kubernetes.core.k8s:
+    state: present
+    merge_type:
+      - strategic-merge
+      - merge
+    definition: "{{ lookup('template', 'templates/placement.yaml.j2', template_vars=dict(placement_name='{{ item.value.placement_name }}',clusterset_name='{{ item.value.clusterset_name }}',match_key='{{ item.value.match_key }}')) | from_yaml }}"
+    host: "{{ openshift_api_server }}"
+    api_key: "{{ openshift_api_token }}"
+    validate_certs: false
+  register: k8s_run
+  loop: "{{ gitops_placements | dict2items }}"
